@@ -4,6 +4,8 @@ An autonomous Site Reliability Engineering (SRE) system that detects, investigat
 
 > **Alert fires → AI wakes up → Investigates → Restarts → Escalates → Patches → Silence.**
 
+**[Run the interactive incident demo](https://gauravch-code.github.io/Agentic-SRE-Pipeline/)** — synthetic telemetry, deterministic remediation, no cluster or API key required.
+
 ---
 
 ## 📽️ Demo Flow
