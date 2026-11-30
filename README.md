@@ -1,3 +1,5 @@
+> **Work in progress.** This branch is a rewrite (v2) that is not released yet. The text and demo below still describe version 1 and overstate it; see [the threat model](docs/THREAT_MODEL.md) for what v2 does. Benchmark results are not published yet.
+
 # 🤖 Agentic SRE Pipeline
 
 An autonomous Site Reliability Engineering (SRE) system that detects, investigates, and remediates Kubernetes pod memory issues in real-time — with zero human intervention.
