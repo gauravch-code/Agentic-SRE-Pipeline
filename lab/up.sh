@@ -15,4 +15,5 @@ docker build -q -t sre-lab-app:dev lab/app >/dev/null
 for im in sre-agent-detector:dev sre-agent-controller:dev sre-lab-app:dev; do
   docker save "$im" | docker exec -i sre-lab ctr -n k8s.io images import - >/dev/null
 done
+kubectl --kubeconfig "$KC" create ns shop >/dev/null
 kubectl --kubeconfig "$KC" get nodes

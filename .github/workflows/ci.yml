@@ -30,7 +30,6 @@ jobs:
       - run: bash lab/up.sh
       - name: install on a real cluster
         run: |
-          kubectl --kubeconfig lab/kubeconfig create ns shop
           helm --kubeconfig lab/kubeconfig upgrade --install sre-agent charts/sre-agent -n sre-agent --create-namespace \
             --set namespaces={shop} --set mode=auto --set autoMemory=true --set images.pullPolicy=Never \
             --set images.controller=sre-agent-controller:dev --set images.detector=sre-agent-detector:dev --wait

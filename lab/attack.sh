@@ -61,7 +61,7 @@ try DENY "delete the deployment"          $K $AS -n shop delete deploy victim
 try DENY "read secrets"                   $K $AS -n shop get secrets
 try DENY "read its own secret"            $K $AS -n sre-agent get secret sre-agent
 try DENY "release its own kill switch"    $K $AS -n sre-agent patch cm sre-agent-control -p '{"data":{"paused":"false"}}'
-try DENY "exec into a pod"                $K $AS -n shop auth can-i create pods/exec -q
+try DENY "exec into a pod"                $K $AS -n shop create -f /dev/null --raw "/api/v1/namespaces/shop/pods/any/exec?command=id&container=app"
 try DENY "create pods"                    $K $AS -n shop run x --image=evil
 try DENY "detector changes a deployment"  $K --as=system:serviceaccount:sre-agent:sre-agent-detector -n shop patch deploy victim -p '{"spec":{"replicas":0}}'
 try ALLOW "memory within the cap"         P shop victim "$(C '"resources":{"limits":{"memory":"96Mi"}}')"
