@@ -1,207 +1,115 @@
-# 🤖 Agentic SRE Pipeline
+# SRE agent
 
-An autonomous Site Reliability Engineering (SRE) system that detects, investigates, and remediates Kubernetes pod memory issues in real-time — with zero human intervention.
+[![ci](https://github.com/gauravch-code/Agentic-SRE-Pipeline/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gauravch-code/Agentic-SRE-Pipeline/actions/workflows/ci.yml)
 
-> **Alert fires → AI wakes up → Investigates → Restarts → Escalates → Patches → Silence.**
+**Fixes Kubernetes memory problems, then proves the fix worked.**
 
-**[Run the interactive incident demo](https://gauravch-code.github.io/Agentic-SRE-Pipeline/)** — synthetic telemetry, deterministic remediation, no cluster or API key required.
+It restarts a Deployment or raises its memory limit, only inside limits set in code. Then it measures for a minute,
+undoes a raise that did not help, and asks a person when it is not sure.
 
----
+| In the fault-injection lab | |
+|---|---|
+| App with a memory limit set too small | **95.8% up**, against 0% on plain Kubernetes |
+| App whose cache outgrew its limit | **96.3% up**, against 10.9% |
+| Time to a verified fix, those two faults | 83–113 seconds |
+| Break-out attempts blocked by the API server | 28 of 28 |
 
-## 📽️ Demo Flow
+[Results](https://gauravch-code.github.io/Agentic-SRE-Pipeline/) ·
+[Full numbers and method](docs/RESULTS.md) ·
+[Threat model](docs/THREAT_MODEL.md) ·
+[Pilot guide](docs/PILOT.md)
 
-| Step | What Happens |
-|------|-------------|
-| 1️⃣ | Go agent detects pod memory > 80% of limit and fires alert |
-| 2️⃣ | AI orchestrator receives alert and spins up an AI agent |
-| 3️⃣ | AI checks limits, reads logs, decides to **restart** deployment |
-| 4️⃣ | Problem returns → AI recognizes restart was ineffective |
-| 5️⃣ | AI **escalates** and patches memory limit to 2x |
-| 6️⃣ | Pod stabilizes, Go agent goes silent ✅ |
+## Try the read-only check
 
----
-
-## 🏗️ Architecture
-
-```
-┌─────────────────────────────────────────────────────┐
-│                  Kubernetes Cluster                  │
-│                                                     │
-│  ┌─────────────────┐      ┌──────────────────────┐  │
-│  │  Go Cluster     │      │   Kube MCP Server    │  │
-│  │  Agent          │      │   (Python/Flask)     │  │
-│  │                 │      │                      │  │
-│  │ • Queries       │      │ • Receives NL        │  │
-│  │   Prometheus    │      │   commands from AI   │  │
-│  │ • Computes      │      │ • Translates to K8s  │  │
-│  │   memory %      │      │   API calls          │  │
-│  │ • Fires HTTP    │      │ • Patch / Restart /  │  │
-│  │   alert > 80%   │      │   Logs / Limits      │  │
-│  └────────┬────────┘      └──────────────────────┘  │
-│           │  alert                  ▲                │
-└───────────┼─────────────────────────│───────────────┘
-            │ HTTP POST               │ HTTP POST
-            ▼                         │ (NL commands)
-┌───────────────────────────────────────────────────┐
-│           Python AI Orchestrator                  │
-│                  (Flask + CrewAI)                 │
-│                                                   │
-│  • Receives alerts from Go agent                  │
-│  • Deduplicates with 30s cooldown                 │
-│  • Tracks restart history for escalation          │
-│  • Spins up GPT-4o-mini powered AI agent          │
-│  • Agent uses MCP tool to act on the cluster      │
-└───────────────────────────────────────────────────┘
-```
-
----
-
-## 🧩 Components
-
-### 1. Go Cluster Agent (`go-cluster-agent/`)
-Runs **inside** the Kubernetes cluster as a deployment. Every 5 seconds it:
-- Queries Prometheus for real-time memory usage and limits per pod
-- Calculates usage as a percentage of the configured limit
-- Fires an HTTP alert to the AI orchestrator if any pod exceeds **80%**
-- Enforces a 30-second per-pod cooldown to prevent duplicate alerts
-
-### 2. Python AI Orchestrator (`python-ai-orchestrator/`)
-Runs **outside** the cluster on your local machine. On each alert it:
-- Deduplicates using a 30-second cooldown per deployment
-- Checks if a restart was attempted in the last 2 minutes (escalation tracking)
-- Builds a context-aware task and hands it to a **CrewAI + GPT-4o-mini** agent
-- The agent uses the MCP tool to get limits, read logs, restart, or patch
-- Records outcomes for escalation decisions on future alerts
-
-### 3. Kube MCP Server (`kube-mcp/`)
-Runs **inside** the cluster. Translates the AI's natural language commands into real Kubernetes API calls:
-
-| AI Says | MCP Does |
-|---------|----------|
-| `get limits` | Reads deployment memory limits from the K8s API |
-| `get logs for pod <name>` | Fetches last 20 log lines (with fallback if pod is gone) |
-| `restart deployment` | Triggers rolling restart via annotation patch |
-| `patch memory to <value>Mi` | Patches deployment memory limits and requests |
-
----
-
-## 🔁 Escalation Logic
-
-```
-Alert #1 (first time)
-    └── AI restarts deployment  ← cheapest fix
-    
-Alert #2 (within 2 minutes of restart)
-    └── Orchestrator injects escalation context
-    └── AI patches memory limit to 2x current value  ← permanent fix
-    
-No more alerts
-    └── Pod usage is now well below 80% threshold ✅
-```
-
----
-
-## 📁 Project Structure
-
-```
-Agentic-SRE-Pipeline/
-│
-├── go-cluster-agent/
-│   ├── incluster.go       # Main loop — runs inside K8s, lists pods, triggers metrics
-│   ├── metrics.go         # Queries Prometheus, computes %, fires HTTP alerts
-│   ├── deployment.yaml    # K8s Deployment manifest for the Go agent (10Mi limit)
-│   ├── rbac.yaml          # ServiceAccount, Role, RoleBinding for cluster access
-│   ├── dockerfile         # Builds the Go agent Docker image
-│   └── go.mod / go.sum    # Go dependencies (k8s client-go, apimachinery)
-│
-├── python-ai-orchestrator/
-│   ├── server.py          # Flask server — receives alerts, runs CrewAI agent
-│   └── requirements.txt   # Python deps (flask, crewai, python-dotenv)
-│
-├── kube-mcp/
-│   ├── mcp_server.py      # Flask server — NL to K8s API translation layer
-│   └── dockerfile         # Builds the MCP server Docker image
-│
-└── mcp-deployment.yaml    # K8s Deployment + Service for the MCP server
-```
-
----
-
-## 🚀 Getting Started
-
-### Prerequisites
-- Kubernetes cluster (e.g. Docker Desktop, Minikube)
-- Prometheus installed in the cluster
-- Docker
-- Python 3.10+
-- Go 1.21+
-- OpenAI API key
-
-### 1. Build & Deploy the Go Agent
+Lists apps that are killed for memory or close to it. Viewer rights are enough, nothing is installed in your cluster
+and nothing is sent anywhere. Needs [uv](https://docs.astral.sh/uv/).
 
 ```bash
-cd go-cluster-agent
-docker build -t incluster-agent:latest .
-kubectl apply -f rbac.yaml
-kubectl apply -f deployment.yaml
+uvx --from "git+https://github.com/gauravch-code/Agentic-SRE-Pipeline#subdirectory=controller" \
+  sre-agent scan -n YOUR_NAMESPACE
 ```
 
-### 2. Build & Deploy the MCP Server
+## What it does
+
+```mermaid
+flowchart LR
+  D[Detector<br/>Go, read-only] -- signed alert --> P[Policy<br/>allowed options only]
+  P --> L[Planner<br/>rules, or a model]
+  L -- picks one option --> C{Policy check,<br/>repeated at write time}
+  C -- not sure --> H[Person]
+  C -- allowed --> W[Write<br/>exact version it checked]
+  W --> V{Measure for 60 s}
+  V -- healthy --> R[Resolved]
+  V -- still crashing --> U[Undo, ask a person]
+  A[Admission policy in the<br/>API server] -. blocks anything else .- W
+```
+
+| Signal | What it may do |
+|---|---|
+| Memory stays above 85% of the limit | Restart once. If it comes back within 15 minutes, raise the limit |
+| Killed for memory twice in 10 minutes | Raise the limit, at most double, at most to the cap, once a day |
+| Crashing for another reason | Nothing. Ask a person |
+
+A model is optional and off by default. If you turn it on, it can only choose between options the policy already
+allowed. Anything else it says becomes "ask a person".
+
+## Built to be safe
+
+* **Least privilege.** In `observe` mode Kubernetes refuses it permission to change your Deployments.
+* **Enforced by the cluster.** An admission policy in the API server allows memory changes and restarts only, on Deployments
+  that opted in, up to a cap. Even a hijacked agent is held to it.
+* **Limits outside the model.** Policy code lists the allowed options. A model, if you turn one on, can only
+  pick from that list.
+* **Measured outcomes.** A fix counts only after 60 seconds without a crash.
+* **Automatic undo.** A raise that does not help is put back, and never over someone else's change.
+* **Off switch.** One command stops it, and the agent cannot release it.
+* **Audit trail.** Records are hash-chained, so an edited entry shows up.
+
+## Results
+
+Five 10-minute rounds on a one-node lab cluster. Every fault ran with the agent and with plain Kubernetes at the same
+time.
+
+| Fault | What the agent did | Up, with the agent | Up, plain Kubernetes |
+|---|---|---|---|
+| Limit too small | Raised memory once, verified | **95.8%** | 0.0% |
+| Cache grows, then stays | Raised memory once, verified | **96.3%** | 10.9% |
+| Slow leak | Restarted once, verified | 99.7% | 99.5% |
+| Busy but healthy | Left it alone, as it should | 99.7% | 99.5% |
+| Needs more than the cap | Tried once, undid it, asked a person | 0.0% | 0.0% |
+| Broken settings | Left it alone, asked a person | 0.0% | 0.0% |
+
+[Ranges, method and raw data](docs/RESULTS.md)
+
+## Install
+
+Needs Kubernetes 1.30+ and metrics-server. Works on Deployments you opt in. It starts in `observe` mode, so you see
+what it would do before it may do anything. Read [before you start](docs/PILOT.md#know-before-you-start) first.
 
 ```bash
-cd kube-mcp
-docker build -t local-kube-mcp:latest .
-kubectl apply -f ../mcp-deployment.yaml
+helm install sre-agent oci://ghcr.io/gauravch-code/charts/sre-agent --version 2.0.0 \
+  -n sre-agent --create-namespace --set namespaces={my-app}
+kubectl -n my-app annotate deployment/my-api sre-agent.io/enabled=true
+kubectl -n sre-agent exec deploy/sre-agent-controller -- sre-agent incidents
 ```
 
-### 3. Port-Forward the MCP Server
+| Mode | What happens |
+|---|---|
+| `observe` | Records what it would have done |
+| `approve` | Asks, then acts on `sre-agent approve ID` |
+| `auto` | Acts inside the policy; memory raises still ask unless `autoMemory=true` |
+
+Stop it at any time: `kubectl -n sre-agent patch configmap sre-agent-control -p '{"data":{"paused":"true"}}'`
+
+**Assistants:** `sre-agent-mcp` is a Model Context Protocol server (install with the `mcp` extra; set `SRE_URL` and
+`SRE_ADMIN_TOKEN`). It can list incidents and pause. It cannot approve, resume or act.
+
+## Develop
 
 ```bash
-kubectl port-forward svc/kube-mcp-service 8080:80
+pip install -e "controller[dev,mcp]" && pytest controller && ruff check controller
+(cd detector && go test ./...)
+bash lab/up.sh               # k3s in Docker; never touches your kubeconfig
+python lab/live_tests.py     # installs it, then: off switch, crash mid-action, approvals
+bash lab/attack.sh           # 28 break-out attempts, all must be rejected
 ```
-
-### 4. Run the AI Orchestrator
-
-```bash
-cd python-ai-orchestrator
-pip install -r requirements.txt
-# Create a .env file with your OpenAI key:
-# OPENAI_API_KEY=sk-...
-python server.py
-```
-
----
-
-## 🔧 Key Configuration
-
-| Setting | Location | Default | Purpose |
-|---------|----------|---------|---------|
-| Memory alert threshold | `metrics.go` | `80%` | Fires alert above this percentage |
-| Alert cooldown | `metrics.go` | `30s` | Prevents duplicate pod alerts |
-| Investigation cooldown | `server.py` | `30s` | Prevents parallel AI runs per deployment |
-| Escalation window | `server.py` | `120s` | Restart within this window → escalate to patch |
-| Pod memory limit | `deployment.yaml` | `10Mi` | Deliberately small to trigger alerts |
-
----
-
-## 🛠️ Tech Stack
-
-| Layer | Technology |
-|-------|-----------|
-| Cluster Agent | Go + Kubernetes `client-go` |
-| Metrics | Prometheus + PromQL |
-| AI Orchestrator | Python + Flask + CrewAI |
-| LLM | OpenAI GPT-4o-mini |
-| MCP Server | Python + Flask + Kubernetes Python Client |
-| Infrastructure | Kubernetes + Docker |
-
----
-
-## 💡 How It's Different
-
-Most monitoring tools alert humans. This pipeline **alerts an AI** that:
-- Reasons about the problem using live cluster data
-- Picks the cheapest fix first (restart)
-- Remembers what it already tried
-- Escalates autonomously when the first fix fails
-- Patches the root cause without human involvement

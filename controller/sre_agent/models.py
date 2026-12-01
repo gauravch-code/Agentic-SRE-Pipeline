@@ -1,0 +1,130 @@
+"""Data types shared by the policy, engine and API. No I/O here."""
+from __future__ import annotations
+
+import re
+from enum import Enum
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+MI = 2**20
+_UNITS = {"": 1, "m": 1e-3, "k": 10**3, "M": 10**6, "G": 10**9, "T": 10**12,
+          "Ki": 2**10, "Mi": MI, "Gi": 2**30, "Ti": 2**40}
+_QTY = re.compile(r"^(\d+(?:\.\d+)?)(m|k|M|G|T|Ki|Mi|Gi|Ti)?$")
+NAME = r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"
+
+
+def parse_bytes(q: str) -> int:
+    """Kubernetes memory quantity -> bytes. Raises ValueError instead of guessing."""
+    m = _QTY.match(str(q).strip())
+    if not m:
+        raise ValueError(f"not a memory quantity: {q!r}")
+    return int(float(m.group(1)) * _UNITS[m.group(2) or ""])
+
+
+def to_mi(n: int) -> str:
+    return f"{n // MI}Mi"
+
+
+class Target(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    namespace: str = Field(pattern=NAME)
+    deployment: str = Field(pattern=NAME)
+
+    def __str__(self) -> str:
+        return f"{self.namespace}/{self.deployment}"
+
+
+class AlertKind(str, Enum):
+    MEMORY_PRESSURE = "memory_pressure"  # working set above the threshold, still running
+    OOM_KILLED = "oom_killed"            # the kernel killed a container
+    CRASH_LOOP = "crash_loop"            # crashing for a reason that is not memory
+
+
+class Alert(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    target: Target
+    container: str = Field(pattern=NAME)
+    kind: AlertKind
+    percent: float | None = Field(default=None, ge=0, le=100000)
+
+
+class ActionType(str, Enum):
+    RESTART = "restart"
+    SET_MEMORY = "set_memory"
+    ESCALATE = "escalate"  # hand over to a person; never touches the cluster
+
+
+class Action(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    type: ActionType
+    container: str | None = None
+    memory_bytes: int | None = None
+    reason: str = ""
+
+    @property
+    def id(self) -> str:
+        return f"{self.type.value}:{to_mi(self.memory_bytes)}" if self.memory_bytes else self.type.value
+
+
+class Container(BaseModel):
+    name: str
+    limit: str | None = None
+    request: str | None = None
+
+    @property
+    def limit_bytes(self) -> int | None:
+        return parse_bytes(self.limit) if self.limit else None
+
+
+class Snapshot(BaseModel):
+    """Everything the policy may look at, read in one go."""
+    target: Target
+    uid: str
+    resource_version: str
+    annotations: dict[str, str] = {}
+    containers: list[Container]
+    replicas: int
+    updated: int
+    available: int
+    total: int
+    generation: int
+    observed_generation: int
+    paused: bool = False
+    pods: list[str] = []
+    template_incident: str | None = None  # incident id stamped by our last change
+    restarts: int = 0                # container restarts summed over the current pods
+    percent: dict[str, float] = {}   # container -> highest memory % over pods (missing = no metrics)
+
+    def container(self, name: str) -> Container | None:
+        return next((c for c in self.containers if c.name == name), None)
+
+    @property
+    def rolled_out(self) -> bool:
+        return (self.observed_generation >= self.generation and self.updated >= self.replicas
+                and self.total <= self.replicas and self.available >= self.replicas)
+
+
+class Decision(BaseModel):
+    verdict: Literal["allow", "approve", "deny", "observe"]
+    reasons: list[str]
+
+
+class Status(str, Enum):
+    OPEN = "open"
+    OBSERVED = "observed"           # shadow mode: would have acted
+    DENIED = "denied"
+    AWAITING = "awaiting_approval"
+    EXECUTING = "executing"
+    VERIFYING = "verifying"
+    RESOLVED = "resolved"           # verified healthy, not assumed
+    ROLLED_BACK = "rolled_back"     # the fix did not work and was undone
+    FAILED = "failed"
+    UNKNOWN = "unknown"             # we cannot tell; a person must look
+    ESCALATED = "escalated"
+    EXPIRED = "expired"
+    REJECTED = "rejected"
+
+
+ACTIVE = {Status.OPEN, Status.AWAITING, Status.EXECUTING, Status.VERIFYING}
+NEEDS_PERSON = {Status.ESCALATED, Status.ROLLED_BACK, Status.UNKNOWN, Status.REJECTED, Status.OBSERVED}

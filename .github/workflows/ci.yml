@@ -1,0 +1,37 @@
+name: ci
+on:
+  push: {branches: [main]}
+  pull_request:
+permissions: {contents: read}
+jobs:
+  controller:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13"}
+      - run: pip install -e "controller[dev,mcp]"
+      - run: ruff check controller
+      - run: pytest controller -q
+  detector:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: "1.25", cache-dependency-path: detector/go.sum}
+      - run: test -z "$(gofmt -l .)" && go vet ./... && go test -race ./...
+        working-directory: detector
+  cluster:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - run: helm lint charts/sre-agent --set namespaces={shop}
+      - run: bash lab/up.sh
+      - name: install on a real cluster
+        run: |
+          helm --kubeconfig lab/kubeconfig upgrade --install sre-agent charts/sre-agent -n sre-agent --create-namespace \
+            --set namespaces={shop} --set mode=auto --set autoMemory=true --set images.pullPolicy=Never \
+            --set images.controller=sre-agent-controller:dev --set images.detector=sre-agent-detector:dev --wait
+      - name: 28 break-out attempts must be rejected
+        run: sleep 10 && bash lab/attack.sh

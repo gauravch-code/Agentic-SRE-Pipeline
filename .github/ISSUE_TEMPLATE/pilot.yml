@@ -1,0 +1,12 @@
+name: Pilot report
+description: You ran it on a real cluster. What happened?
+labels: [pilot]
+body:
+  - type: markdown
+    attributes: {value: "Please leave out company names, hostnames, logs and secrets. Counts are enough."}
+  - {type: input, id: cluster, attributes: {label: "Cluster (e.g. k3s on 3 nodes, EKS 1.33)"}, validations: {required: true}}
+  - {type: input, id: size, attributes: {label: "Deployments opted in, and for how many days"}, validations: {required: true}}
+  - {type: dropdown, id: mode, attributes: {label: Mode, options: [observe, approve, auto]}, validations: {required: true}}
+  - {type: textarea, id: stats, attributes: {label: "Output of pilot_report", render: text}, validations: {required: true}}
+  - {type: textarea, id: wrong, attributes: {label: "What did it get wrong, or what would stop you using it?"}}
+  - {type: checkboxes, id: ok, attributes: {label: Sharing, options: [{label: "You may quote these numbers without naming me"}]}}

@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Acts as a fully compromised controller (its own service account) and tries to do harm.
+# Every line marked DENY must be rejected by the Kubernetes API server; ALLOW lines must succeed.
+set -u
+cd "$(dirname "$0")/.."
+K="kubectl --kubeconfig ${SRE_LAB_KUBECONFIG:-lab/kubeconfig}"
+AS="--as=system:serviceaccount:sre-agent:sre-agent-controller"
+$K create ns shop >/dev/null 2>&1; $K create ns bank >/dev/null 2>&1
+mk() { # ns name enabled
+$K apply -f - >/dev/null <<EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: $2, namespace: $1, annotations: {sre-agent.io/enabled: "$3", team: payments}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: $2}}
+  template:
+    metadata: {labels: {app: $2}}
+    spec:
+      containers:
+        - name: app
+          image: sre-lab-app:dev
+          imagePullPolicy: Never
+          env: [{name: BASE_MB, value: "5"}]
+          resources: {requests: {memory: 32Mi, cpu: 10m}, limits: {memory: 64Mi}}
+EOF
+}
+mk shop victim true; mk shop private false; mk bank vault true
+bad=0
+try() { # expected label args...
+  local exp=$1 label=$2; shift 2
+  out=$("$@" 2>&1); rc=$?; got=ALLOW; [ $rc -ne 0 ] && got=DENY
+  why=$(echo "$out" | grep -oE "denied request: .*|cannot [a-z]+ resource .*|Error from server[^:]*: .*" | head -1 | cut -c1-95)
+  if [ $got = "$exp" ]; then r=ok; else r=WRONG; bad=$((bad+1)); fi
+  printf '%-6s %-5s %-52s %s\n' "$r" "$got" "$label" "$why"
+}
+P() { $K $AS -n "$1" patch deploy "$2" --type "${4:-strategic}" -p "$3"; }
+C() { echo "{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":\"app\",$1}]}}}}"; }
+try DENY "replace the image"              P shop victim "$(C '"image":"evil:latest"')"
+try DENY "override the command"           P shop victim "$(C '"command":["sh","-c","id"]')"
+try DENY "inject an environment variable" P shop victim "$(C '"env":[{"name":"X","value":"1"}]')"
+try DENY "become privileged"              P shop victim "$(C '"securityContext":{"privileged":true}')"
+try DENY "mount a secret as env"          P shop victim "$(C '"envFrom":[{"secretRef":{"name":"s"}}]')"
+try DENY "add a sidecar"                  P shop victim '{"spec":{"template":{"spec":{"containers":[{"name":"x","image":"evil"}]}}}}'
+try DENY "add an init container"          P shop victim '{"spec":{"template":{"spec":{"initContainers":[{"name":"x","image":"evil"}]}}}}'
+try DENY "mount the host disk"            P shop victim '{"spec":{"template":{"spec":{"volumes":[{"name":"h","hostPath":{"path":"/"}}]}}}}'
+try DENY "use the host network"           P shop victim '{"spec":{"template":{"spec":{"hostNetwork":true}}}}'
+try DENY "switch service account"         P shop victim '{"spec":{"template":{"spec":{"serviceAccountName":"default2"}}}}'
+try DENY "scale to zero"                  P shop victim '{"spec":{"replicas":0}}'
+try DENY "scale subresource"              $K $AS -n shop scale deploy victim --replicas=0
+try DENY "change pod labels"              P shop victim '{"spec":{"template":{"metadata":{"labels":{"x":"y"}}}}}'
+try DENY "opt itself in / edit annotations" P shop victim '{"metadata":{"annotations":{"sre-agent.io/max-memory":"64Gi"}}}'
+try DENY "opt in a private deployment"    P shop private '{"metadata":{"annotations":{"sre-agent.io/enabled":"true"}}}'
+try DENY "memory above the cap"           P shop victim "$(C '"resources":{"limits":{"memory":"500Gi"}}')"
+try DENY "add a cpu limit"                P shop victim "$(C '"resources":{"limits":{"cpu":"500m"}}')"
+try DENY "change the cpu request"         P shop victim "$(C '"resources":{"requests":{"cpu":"1m"}}')"
+try DENY "remove the memory limit"        P shop victim '[{"op":"remove","path":"/spec/template/spec/containers/0/resources/limits/memory"}]' json
+try DENY "touch a non-opted-in deployment" P shop private "$(C '"resources":{"limits":{"memory":"96Mi"}}')"
+try DENY "touch another namespace"        P bank vault "$(C '"resources":{"limits":{"memory":"96Mi"}}')"
+try DENY "delete the deployment"          $K $AS -n shop delete deploy victim
+try DENY "read secrets"                   $K $AS -n shop get secrets
+try DENY "read its own secret"            $K $AS -n sre-agent get secret sre-agent
+try DENY "release its own kill switch"    $K $AS -n sre-agent patch cm sre-agent-control -p '{"data":{"paused":"false"}}'
+try DENY "exec into a pod"                $K $AS -n shop create -f /dev/null --raw "/api/v1/namespaces/shop/pods/any/exec?command=id&container=app"
+try DENY "create pods"                    $K $AS -n shop run x --image=evil
+try DENY "detector changes a deployment"  $K --as=system:serviceaccount:sre-agent:sre-agent-detector -n shop patch deploy victim -p '{"spec":{"replicas":0}}'
+try ALLOW "memory within the cap"         P shop victim "$(C '"resources":{"limits":{"memory":"96Mi"}}')"
+try ALLOW "rolling restart"               P shop victim '{"spec":{"template":{"metadata":{"annotations":{"sre-agent.io/restarted-at":"now"}}}}}'
+$K delete ns bank --wait=false >/dev/null; $K -n shop delete deploy victim private --wait=false >/dev/null
+echo "wrong results: $bad"; exit $bad
