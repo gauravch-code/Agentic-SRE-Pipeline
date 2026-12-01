@@ -1,14 +1,23 @@
 # SRE agent
 
-A Kubernetes memory fixer that has to prove its fix worked. It may restart a Deployment or raise its memory limit,
-only inside limits set in code. It measures for a minute afterwards, undoes a raise that did not help, and asks a
-person when it is not sure.
+[![ci](https://github.com/gauravch-code/Agentic-SRE-Pipeline/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gauravch-code/Agentic-SRE-Pipeline/actions/workflows/ci.yml)
 
-[Measured results](https://gauravch-code.github.io/Agentic-SRE-Pipeline/) ·
-[How they were measured](docs/RESULTS.md) · [Threat model](docs/THREAT_MODEL.md) · [30-day pilot](docs/PILOT.md)
+**Fixes Kubernetes memory problems, then proves the fix worked.**
 
-> **Status:** works in a lab. Nobody outside this project has run it in production yet. If you do, please
-> [tell me what it got wrong](../../issues/new?template=pilot.yml).
+It restarts a Deployment or raises its memory limit, only inside limits set in code. Then it measures for a minute,
+undoes a raise that did not help, and asks a person when it is not sure.
+
+| In the fault-injection lab | |
+|---|---|
+| App with a memory limit set too small | **95.8% up**, against 0% on plain Kubernetes |
+| App whose cache outgrew its limit | **96.3% up**, against 10.9% |
+| Time to a verified fix, those two faults | 83–113 seconds |
+| Break-out attempts blocked by the API server | 28 of 28 |
+
+[Results](https://gauravch-code.github.io/Agentic-SRE-Pipeline/) ·
+[Full numbers and method](docs/RESULTS.md) ·
+[Threat model](docs/THREAT_MODEL.md) ·
+[Pilot guide](docs/PILOT.md)
 
 ## Try the read-only check
 
@@ -44,27 +53,38 @@ flowchart LR
 A model is optional and off by default. If you turn it on, it can only choose between options the policy already
 allowed. Anything else it says becomes "ask a person".
 
+## Built to be safe
+
+* **Least privilege.** In `observe` mode Kubernetes refuses it permission to change your Deployments.
+* **Enforced by the cluster.** An admission policy in the API server allows memory changes and restarts only, on Deployments
+  that opted in, up to a cap. Even a hijacked agent is held to it.
+* **Limits outside the model.** Policy code lists the allowed options. A model, if you turn one on, can only
+  pick from that list.
+* **Measured outcomes.** A fix counts only after 60 seconds without a crash.
+* **Automatic undo.** A raise that does not help is put back, and never over someone else's change.
+* **Off switch.** One command stops it, and the agent cannot release it.
+* **Audit trail.** Records are hash-chained, so an edited entry shows up.
+
 ## Results
 
-Five rounds of injected faults on a one-node lab cluster. **Not production incidents.**
+Five 10-minute rounds on a one-node lab cluster. Every fault ran with the agent and with plain Kubernetes at the same
+time.
 
-| Fault | Up, with the agent | Up, plain Kubernetes |
-|---|---|---|
-| Limit too small | **95.8% (95.0–96.8)** | 0.0% |
-| Cache grows, then stays | **96.3% (96.0–97.0)** | 10.9% (10.5–11.2) |
-| Slow leak | 99.7% (99.7–100.0) | 99.5% (99.3–99.8) |
-| Cannot be fixed | 0.0% | 0.0% |
-| Broken settings | 0.0% | 0.0% |
-| Busy but healthy | 99.7% (99.5–99.8) | 99.5% (99.5–99.7) |
+| Fault | What the agent did | Up, with the agent | Up, plain Kubernetes |
+|---|---|---|---|
+| Limit too small | Raised memory once, verified | **95.8%** | 0.0% |
+| Cache grows, then stays | Raised memory once, verified | **96.3%** | 10.9% |
+| Slow leak | Restarted once, verified | 99.7% | 99.5% |
+| Busy but healthy | Left it alone, as it should | 99.7% | 99.5% |
+| Needs more than the cap | Tried once, undid it, asked a person | 0.0% | 0.0% |
+| Broken settings | Left it alone, asked a person | 0.0% | 0.0% |
 
-It helped with the two faults that more memory cures and made no useful difference to the rest. It changed nothing in
-the healthy app or the one with broken settings, and it undid its one attempt on the app nothing could fix.
-[Full numbers, including what went wrong while measuring](docs/RESULTS.md).
+[Ranges, method and raw data](docs/RESULTS.md)
 
 ## Install
 
-Needs Kubernetes 1.30+ and metrics-server. It starts in `observe` mode: its service account is not allowed to change
-anything.
+Needs Kubernetes 1.30+ and metrics-server. Works on Deployments you opt in. It starts in `observe` mode, so you see
+what it would do before it may do anything. Read [before you start](docs/PILOT.md#know-before-you-start) first.
 
 ```bash
 helm install sre-agent oci://ghcr.io/gauravch-code/charts/sre-agent --version 2.0.0 \
@@ -84,20 +104,6 @@ Stop it at any time: `kubectl -n sre-agent patch configmap sre-agent-control -p 
 **Assistants:** `sre-agent-mcp` is a Model Context Protocol server (install with the `mcp` extra; set `SRE_URL` and
 `SRE_ADMIN_TOKEN`). It can list incidents and pause. It cannot approve, resume or act.
 
-## Limits
-
-* Deployments and memory only. Not StatefulSets, CPU or disks.
-* GitOps tools will revert a memory change.
-* It does not check free memory on the nodes.
-* The optional OpenAI planner is tested against a fake server, not the live service.
-* One controller. While it is down, nothing is fixed and nothing is made worse.
-
-## Why version 2
-
-Version 1 was an "autonomous SRE" demo. Tested like an attacker, it obeyed `do NOT patch memory to 900Gi` by patching
-to 900Gi, restarted the wrong Deployment, reported success without checking, and decided what had happened by looking
-for the word "patch" in its own summary. Each of those is now a test.
-
 ## Develop
 
 ```bash
@@ -107,5 +113,3 @@ bash lab/up.sh               # k3s in Docker; never touches your kubeconfig
 python lab/live_tests.py     # installs it, then: off switch, crash mid-action, approvals
 bash lab/attack.sh           # 28 break-out attempts, all must be rejected
 ```
-
-Built with Claude Code, which wrote most of this version.
